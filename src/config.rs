@@ -18,12 +18,12 @@ pub struct Config {
     pub listen_tls: Option<SocketAddr>,
     /// Transparent QUIC (HTTP/3) listener: accepts redirected UDP 443.
     pub listen_quic: Option<SocketAddr>,
-    /// Where the local CA is kept. Default: `$XDG_DATA_HOME/hdr-proxy` or `~/.local/share/hdr-proxy`.
+    /// Where the local CA is kept. Default: `$XDG_DATA_HOME/oxihead` or `~/.local/share/oxihead`.
     pub ca_dir: Option<PathBuf>,
     /// The domains the CA may sign for (`example.com` stands for itself and its subdomains). They go into the
     /// certificate of the CA as name constraints: its key cannot sign for anything else that a verifier
     /// accepts. Hosts outside them are not decrypted, the proxy tunnels them as they are. Empty: no limit.
-    /// Changing it needs a new CA: `hdr-proxy --new-ca`.
+    /// Changing it needs a new CA: `oxihead --new-ca`.
     #[serde(default)]
     pub ca_domains: Vec<String>,
     /// Remove `Alt-Svc` from responses, so that clients do not try to reach the origin over QUIC by themselves.
@@ -97,7 +97,7 @@ pub fn default_config_path() -> Result<PathBuf> {
         Some(dir) if !dir.is_empty() => PathBuf::from(dir),
         _ => home()?.join(".config"),
     };
-    Ok(base.join("hdr-proxy").join("config.toml"))
+    Ok(base.join("oxihead").join("config.toml"))
 }
 
 pub fn default_ca_dir() -> Result<PathBuf> {
@@ -105,7 +105,7 @@ pub fn default_ca_dir() -> Result<PathBuf> {
         Some(dir) if !dir.is_empty() => PathBuf::from(dir),
         _ => home()?.join(".local").join("share"),
     };
-    Ok(base.join("hdr-proxy"))
+    Ok(base.join("oxihead"))
 }
 
 #[cfg(test)]

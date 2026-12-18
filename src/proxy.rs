@@ -106,7 +106,7 @@ impl State {
         if request.headers().contains_key(UPGRADE) {
             return error_response(
                 StatusCode::NOT_IMPLEMENTED,
-                "Upgrade (WebSocket) is not supported through hdr-proxy: add the host to `bypass`\n",
+                "Upgrade (WebSocket) is not supported through oxihead: add the host to `bypass`\n",
             );
         }
 

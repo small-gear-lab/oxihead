@@ -14,11 +14,11 @@ use tracing_subscriber::EnvFilter;
 use crate::{ca::Ca, config::Config, proxy::State};
 
 const USAGE: &str = "\
-hdr-proxy: a local proxy that rewrites HTTP request headers per domain
+oxihead: a local proxy that rewrites HTTP request headers per domain
 
-Usage: hdr-proxy [--config FILE] [--check | --print-ca | --new-ca]
+Usage: oxihead [--config FILE] [--check | --print-ca | --new-ca]
 
-  -c, --config FILE  the config (default: $XDG_CONFIG_HOME/hdr-proxy/config.toml)
+  -c, --config FILE  the config (default: $XDG_CONFIG_HOME/oxihead/config.toml)
       --check        validate the config and exit
       --print-ca     create the CA if it is missing, print the path of its certificate and exit
       --new-ca       remove the CA and make a new one, with the name constraints of `ca_domains`
@@ -75,9 +75,9 @@ async fn main() -> Result<()> {
         let cert = ca.cert_path().display();
         println!("A new CA was created: {cert}\n");
         println!("Chrome and Edge have to forget the old certificate and trust the new one:");
-        println!("  certutil -d sql:$HOME/.pki/nssdb -D -n \"hdr-proxy local CA\"");
+        println!("  certutil -d sql:$HOME/.pki/nssdb -D -n \"oxihead local CA\"");
         println!(
-            "  certutil -d sql:$HOME/.pki/nssdb -A -t \"C,,\" -n \"hdr-proxy local CA\" -i {cert}"
+            "  certutil -d sql:$HOME/.pki/nssdb -A -t \"C,,\" -n \"oxihead local CA\" -i {cert}"
         );
         println!(
             "\nThen restart the proxy. (Firefox: remove the old certificate in its preferences, import the new one.)"

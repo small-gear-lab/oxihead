@@ -1,15 +1,15 @@
-# hdr-proxy
+# oxihead
 
 A local proxy that rewrites HTTP request headers per domain. It speaks HTTP/1.1 and HTTP/2 over TCP, and
 HTTP/3 over QUIC, with [rustls](https://github.com/rustls/rustls) and [quinn](https://github.com/quinn-rs/quinn).
 
-HTTPS has to be decrypted to change its headers, so hdr-proxy is a man-in-the-middle proxy with a CA of its own,
+HTTPS has to be decrypted to change its headers, so oxihead is a man-in-the-middle proxy with a CA of its own,
 created on the first run. **Trust that CA only on machines you own, and keep `ca.key` private**: unless you limit
 it with `ca_domains` (see [The CA](#the-ca)), it can sign a certificate for any site. The key is created with
 mode 0600.
 
 ```
-client ──TLS/QUIC──▶ hdr-proxy ──HTTP/1.1 or HTTP/2 over TLS──▶ origin
+client ──TLS/QUIC──▶ oxihead ──HTTP/1.1 or HTTP/2 over TLS──▶ origin
          (leaf certificate        (rules rewrite the
           issued per host)         request headers)
 ```
@@ -18,15 +18,15 @@ client ──TLS/QUIC──▶ hdr-proxy ──HTTP/1.1 or HTTP/2 over TLS──
 
 ```sh
 cargo build --release
-cp config.example.toml ~/.config/hdr-proxy/config.toml   # then edit it
-hdr-proxy --check            # validate the config
-hdr-proxy --print-ca         # create the CA if needed, print the path of ca.pem
-hdr-proxy --new-ca           # replace the CA (needed when `ca_domains` changes)
-hdr-proxy                    # run (RUST_LOG=debug for more)
+cp config.example.toml ~/.config/oxihead/config.toml   # then edit it
+oxihead --check            # validate the config
+oxihead --print-ca         # create the CA if needed, print the path of ca.pem
+oxihead --new-ca           # replace the CA (needed when `ca_domains` changes)
+oxihead                    # run (RUST_LOG=debug for more)
 ```
 
 Trust `ca.pem` where it is needed. For one command, `curl --cacert ca.pem` is enough. For the whole system on
-Debian or Ubuntu: copy it to `/usr/local/share/ca-certificates/hdr-proxy.crt` and run `update-ca-certificates`.
+Debian or Ubuntu: copy it to `/usr/local/share/ca-certificates/oxihead.crt` and run `update-ca-certificates`.
 Firefox and some runtimes keep their own store.
 
 ```sh
@@ -75,7 +75,7 @@ The list is part of the CA certificate, so changing it needs a new CA. The proxy
 not match the config, rather than failing later in the browser:
 
 ```sh
-hdr-proxy --new-ca      # removes the old CA, makes a new one, prints how to trust it
+oxihead --new-ca      # removes the old CA, makes a new one, prints how to trust it
 ```
 
 then trust the new certificate again and forget the old one, in every place that trusts it.
@@ -101,7 +101,7 @@ http://127.0.0.1:29187/proxy.pac     # the address of `listen`
 **Chrome and Edge** read the CAs they trust from the NSS database of the user, not from the system store:
 
 ```sh
-certutil -d sql:$HOME/.pki/nssdb -A -t "C,," -n "hdr-proxy local CA" -i ~/.local/share/hdr-proxy/ca.pem
+certutil -d sql:$HOME/.pki/nssdb -A -t "C,," -n "oxihead local CA" -i ~/.local/share/oxihead/ca.pem
 ```
 
 and take the PAC from a policy (for Chrome; Edge reads `/etc/opt/edge/policies/managed`):
@@ -110,7 +110,7 @@ and take the PAC from a policy (for Chrome; Edge reads `/etc/opt/edge/policies/m
 { "ProxySettings": { "ProxyMode": "pac_script", "ProxyPacUrl": "http://127.0.0.1:29187/proxy.pac" } }
 ```
 
-in `/etc/opt/chrome/policies/managed/hdr-proxy.json`. A policy applies to every Chrome of the machine, the ones
+in `/etc/opt/chrome/policies/managed/oxihead.json`. A policy applies to every Chrome of the machine, the ones
 started by automation tools too. Without root, start Chrome with `--proxy-pac-url=http://127.0.0.1:29187/proxy.pac`.
 
 **Firefox** keeps its own store and its own settings: import `ca.pem` in the certificates of the preferences, and

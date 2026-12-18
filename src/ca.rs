@@ -171,7 +171,7 @@ impl Ca {
         if have != permitted {
             bail!(
                 "the CA in {} permits: {}; the config says ca_domains: {}. \
-                 Run `hdr-proxy --new-ca` to make a CA that matches (the browsers then have to trust the new \
+                 Run `oxihead --new-ca` to make a CA that matches (the browsers then have to trust the new \
                  certificate), or put ca_domains back as it was",
                 cert_path.display(),
                 describe(&have),
@@ -192,10 +192,10 @@ impl Ca {
         let mut params = CertificateParams::new(Vec::<String>::new())?;
         params
             .distinguished_name
-            .push(DnType::OrganizationName, "hdr-proxy");
+            .push(DnType::OrganizationName, "oxihead");
         params
             .distinguished_name
-            .push(DnType::CommonName, "hdr-proxy local CA");
+            .push(DnType::CommonName, "oxihead local CA");
         params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
         if !permitted.is_empty() {
@@ -363,8 +363,7 @@ mod tests {
     use super::*;
 
     fn temp_dir(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("hdr-proxy-test-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("oxihead-test-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         dir
     }

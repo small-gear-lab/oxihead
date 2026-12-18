@@ -1,4 +1,4 @@
-# hdr-proxy example config. Copy it to ~/.config/hdr-proxy/config.toml.
+# oxihead example config. Copy it to ~/.config/oxihead/config.toml.
 
 # Explicit proxy (HTTP proxy with CONNECT). Point HTTP_PROXY / HTTPS_PROXY at it.
 listen = "127.0.0.1:29187"
@@ -8,14 +8,14 @@ listen = "127.0.0.1:29187"
 # listen_tls  = "127.0.0.1:29188"   # TCP 443 redirected here
 # listen_quic = "127.0.0.1:29189"   # UDP 443 redirected here (HTTP/3)
 
-# Where the local CA is kept (default: ~/.local/share/hdr-proxy).
-# ca_dir = "~/.local/share/hdr-proxy"
+# Where the local CA is kept (default: ~/.local/share/oxihead).
+# ca_dir = "~/.local/share/oxihead"
 
 # The domains the CA may sign for ("example.com" stands for itself and its subdomains). They are written into
 # the certificate of the CA as name constraints: a verifier refuses anything else that its key signs, IP
 # addresses included, so a ca.key that leaks is worth much less. The hosts outside them are not decrypted:
 # the proxy tunnels them as they are. List the domains of your rules. Changing the list needs a new CA:
-# `hdr-proxy --new-ca`, then trust the new certificate again. Absent or empty: the CA may sign for any name.
+# `oxihead --new-ca`, then trust the new certificate again. Absent or empty: the CA may sign for any name.
 # ca_domains = ["example.com", "example.org"]
 
 # Remove Alt-Svc from responses, so that clients do not try to reach the origin over QUIC by themselves.
@@ -46,7 +46,7 @@ bypass = ["*.example.org"]
 [[rule]]
 domain = "*.example.com"
 set = { "X-Debug" = "1" }
-add = { "X-Via" = "hdr-proxy" }
+add = { "X-Via" = "oxihead" }
 remove = ["Cookie"]
 
 [[rule]]

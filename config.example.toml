@@ -1,0 +1,35 @@
+# hdr-proxy example config. Copy it to ~/.config/hdr-proxy/config.toml.
+
+# Explicit proxy (HTTP proxy with CONNECT). Point HTTP_PROXY / HTTPS_PROXY at it.
+listen = "127.0.0.1:8080"
+
+# Transparent listeners (optional): they take traffic redirected by the firewall, see the README.
+# The host comes from the SNI of the handshake.
+# listen_tls  = "127.0.0.1:8444"   # TCP 443 redirected here
+# listen_quic = "127.0.0.1:8443"   # UDP 443 redirected here (HTTP/3)
+
+# Where the local CA is kept (default: ~/.local/share/hdr-proxy).
+# ca_dir = "~/.local/share/hdr-proxy"
+
+# Remove Alt-Svc from responses, so that clients do not try to reach the origin over QUIC by themselves.
+strip_alt_svc = false
+
+# Hosts that are never intercepted: CONNECT is tunnelled as it is (the real certificate is kept),
+# and QUIC handshakes are refused so that the client falls back to TCP.
+# Put here what pins its certificates, and what speaks WebSocket (Upgrade is not supported when intercepting).
+bypass = ["*.example.org"]
+
+# Rules apply in file order. For each matching rule: remove, then set, then add.
+#   domain: "example.com" (exact), "*.example.com" (any subdomain) or "*" (every host)
+#   set:    replace the header, or add it when it is absent
+#   add:    append one more value, keeping the existing ones
+#   remove: drop the headers
+[[rule]]
+domain = "*.example.com"
+set = { "X-Debug" = "1" }
+add = { "X-Via" = "hdr-proxy" }
+remove = ["Cookie"]
+
+[[rule]]
+domain = "api.example.com"
+set = { "User-Agent" = "my-tool/1.0" }

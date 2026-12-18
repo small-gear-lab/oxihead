@@ -1,0 +1,221 @@
+use std::{convert::Infallible, sync::Arc};
+
+use anyhow::Result;
+use bytes::Bytes;
+use http_body_util::{BodyExt, Empty, Full, combinators::UnsyncBoxBody};
+use hyper::{
+    Request, Response, StatusCode, Uri, Version,
+    body::Incoming,
+    header::{CONNECTION, HeaderMap, HeaderName, UPGRADE},
+};
+use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
+use hyper_util::{
+    client::legacy::{Client, connect::HttpConnector},
+    rt::TokioExecutor,
+};
+use rustls::{ClientConfig, RootCertStore};
+use tracing::{debug, warn};
+
+use crate::{
+    ca::{Ca, provider},
+    config::Config,
+    rules::{Patterns, Rules},
+};
+
+pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
+pub type Body = UnsyncBoxBody<Bytes, BoxError>;
+
+pub fn full(data: impl Into<Bytes>) -> Body {
+    Full::new(data.into())
+        .map_err(|never: Infallible| -> BoxError { match never {} })
+        .boxed_unsync()
+}
+
+pub fn empty() -> Body {
+    Empty::<Bytes>::new()
+        .map_err(|never: Infallible| -> BoxError { match never {} })
+        .boxed_unsync()
+}
+
+pub fn from_incoming(body: Incoming) -> Body {
+    body.map_err(|error| -> BoxError { Box::new(error) })
+        .boxed_unsync()
+}
+
+pub fn error_response(status: StatusCode, message: impl Into<String>) -> Response<Body> {
+    let mut response = Response::new(full(message.into()));
+    *response.status_mut() = status;
+    response
+}
+
+/// Everything the listeners share.
+pub struct State {
+    pub ca: Arc<Ca>,
+    pub bypass: Arc<Patterns>,
+    rules: Rules,
+    strip_alt_svc: bool,
+    client: Client<HttpsConnector<HttpConnector>, Body>,
+}
+
+impl State {
+    pub fn new(config: &Config, ca: Arc<Ca>) -> Result<Self> {
+        let tls = ClientConfig::builder_with_provider(provider())
+            .with_safe_default_protocol_versions()?
+            .with_root_certificates(root_store())
+            .with_no_client_auth();
+        let connector = HttpsConnectorBuilder::new()
+            .with_tls_config(tls)
+            .https_or_http()
+            .enable_http1()
+            .enable_http2()
+            .build();
+        Ok(State {
+            ca,
+            bypass: Arc::new(Patterns::parse(&config.bypass)?),
+            rules: Rules::from_config(&config.rules)?,
+            strip_alt_svc: config.strip_alt_svc,
+            client: Client::builder(TokioExecutor::new()).build(connector),
+        })
+    }
+
+    /// Sends the request upstream (its URI must be absolute) after applying the header rules.
+    pub async fn forward(&self, mut request: Request<Body>) -> Response<Body> {
+        let Some(host) = request.uri().host().map(str::to_owned) else {
+            return error_response(StatusCode::BAD_REQUEST, "an absolute URI is required\n");
+        };
+        if request.headers().contains_key(UPGRADE) {
+            return error_response(
+                StatusCode::NOT_IMPLEMENTED,
+                "Upgrade (WebSocket) is not supported through hdr-proxy: add the host to `bypass`\n",
+            );
+        }
+
+        strip_hop_by_hop(request.headers_mut());
+        if self.rules.apply(&host, request.headers_mut()) {
+            debug!("rewrote the headers for {host}");
+        }
+        // Whatever the client spoke (h2, h3), the upstream connection decides its own version.
+        *request.version_mut() = Version::HTTP_11;
+
+        let method = request.method().clone();
+        let uri = request.uri().clone();
+        match self.client.request(request).await {
+            Ok(response) => {
+                let (mut parts, body) = response.into_parts();
+                strip_hop_by_hop(&mut parts.headers);
+                if self.strip_alt_svc {
+                    parts.headers.remove("alt-svc");
+                }
+                Response::from_parts(parts, from_incoming(body))
+            }
+            Err(error) => {
+                warn!("{method} {uri}: {error}");
+                error_response(
+                    StatusCode::BAD_GATEWAY,
+                    format!("upstream error: {error}\n"),
+                )
+            }
+        }
+    }
+}
+
+fn root_store() -> RootCertStore {
+    let mut roots = RootCertStore::empty();
+    let native = rustls_native_certs::load_native_certs();
+    for error in &native.errors {
+        warn!("system certificates: {error}");
+    }
+    let (added, _) = roots.add_parsable_certificates(native.certs);
+    if added == 0 {
+        warn!("no system certificates were usable: using the bundled roots");
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    }
+    roots
+}
+
+/// Removes the connection-specific headers (RFC 9110, section 7.6.1): they must not cross a proxy.
+fn strip_hop_by_hop(headers: &mut HeaderMap) {
+    let listed: Vec<HeaderName> = headers
+        .get_all(CONNECTION)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .filter_map(|token| HeaderName::from_bytes(token.trim().as_bytes()).ok())
+        .collect();
+    for name in listed {
+        headers.remove(name);
+    }
+    for name in [
+        "connection",
+        "keep-alive",
+        "proxy-connection",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "transfer-encoding",
+        "upgrade",
+    ] {
+        headers.remove(name);
+    }
+}
+
+/// The absolute URI of a request that arrived inside a tunnel (or an HTTP/3 connection) to `host:port`.
+pub fn build_uri(host: &str, port: u16, original: &Uri) -> Result<Uri> {
+    let path = original.path_and_query().map_or("/", |path| path.as_str());
+    let host = host.trim_matches(['[', ']']);
+    let host = if host.contains(':') {
+        format!("[{host}]")
+    } else {
+        host.to_owned()
+    };
+    let authority = if port == 443 {
+        host
+    } else {
+        format!("{host}:{port}")
+    };
+    Ok(format!("https://{authority}{path}").parse()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use hyper::header::HeaderValue;
+
+    use super::*;
+
+    #[test]
+    fn strips_hop_by_hop_headers_and_the_ones_listed_in_connection() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "connection",
+            HeaderValue::from_static("keep-alive, x-private"),
+        );
+        headers.insert("keep-alive", HeaderValue::from_static("timeout=5"));
+        headers.insert("x-private", HeaderValue::from_static("1"));
+        headers.insert("x-kept", HeaderValue::from_static("2"));
+        headers.insert("te", HeaderValue::from_static("trailers"));
+        strip_hop_by_hop(&mut headers);
+        assert!(!headers.contains_key("connection"));
+        assert!(!headers.contains_key("keep-alive"));
+        assert!(!headers.contains_key("x-private"));
+        assert_eq!(headers["x-kept"], "2");
+        assert_eq!(headers["te"], "trailers", "te: trailers is needed by gRPC");
+    }
+
+    #[test]
+    fn builds_absolute_uris() {
+        let path: Uri = "/a/b?c=d".parse().unwrap();
+        assert_eq!(
+            build_uri("example.com", 443, &path).unwrap().to_string(),
+            "https://example.com/a/b?c=d"
+        );
+        assert_eq!(
+            build_uri("example.com", 8443, &path).unwrap().to_string(),
+            "https://example.com:8443/a/b?c=d"
+        );
+        assert_eq!(
+            build_uri("[::1]", 8443, &path).unwrap().to_string(),
+            "https://[::1]:8443/a/b?c=d"
+        );
+        let root: Uri = "*".parse().unwrap();
+        assert!(build_uri("example.com", 443, &root).is_ok());
+    }
+}

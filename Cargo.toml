@@ -1,0 +1,28 @@
+[package]
+name = "hdr-proxy"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Local MITM proxy that rewrites HTTP request headers per domain (HTTP/1.1, HTTP/2 and HTTP/3 over rustls)"
+
+[dependencies]
+anyhow = "1.0.105"
+bytes = "1.12.2"
+h3 = "0.0.9"
+h3-quinn = "0.0.12"
+http-body-util = { version = "0.1.5", features = ["channel"] }
+hyper = { version = "1.13.1", features = ["full"] }
+hyper-rustls = { version = "0.27.11", default-features = false, features = ["http1", "http2", "ring", "tls12"] }
+hyper-util = { version = "0.1.22", features = ["full"] }
+lru = "0.19.2"
+quinn = "0.11.12"
+rcgen = { version = "0.14.12", features = ["x509-parser"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8"
+serde = { version = "1.0.230", features = ["derive"] }
+tokio = { version = "1.54.2", features = ["full"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
+toml = "1.2.3"
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+webpki-roots = "1"

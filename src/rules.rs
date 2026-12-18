@@ -1,15 +1,18 @@
 use anyhow::{Context, Result};
 use hyper::header::{HeaderMap, HeaderName, HeaderValue};
+use regex::{Regex, RegexBuilder};
 
 use crate::config::RuleConfig;
 
-/// A host pattern: `example.com`, `*.example.com` or `*`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A host pattern: `example.com`, `*.example.com`, `*`, or a regular expression between slashes.
+#[derive(Debug, Clone)]
 pub enum Pattern {
     Any,
     Exact(String),
     /// Holds the leading dot: `.example.com`.
     Subdomain(String),
+    /// Always matched against the whole host, ignoring the case.
+    Regex(Regex),
 }
 
 pub fn normalize_host(host: &str) -> String {
@@ -20,9 +23,25 @@ pub fn normalize_host(host: &str) -> String {
 
 impl Pattern {
     pub fn parse(text: &str) -> Result<Self> {
+        let text = text.trim();
+        // A regular expression is taken before anything is lowercased: `\S` is not `\s`.
+        if let Some(body) = text
+            .strip_prefix('/')
+            .and_then(|rest| rest.strip_suffix('/'))
+            .filter(|body| !body.is_empty())
+        {
+            // The expression is anchored on both ends. A pattern that may match a part of the host would
+            // also catch `www.example.com.attacker.test`, and the rules can carry credentials.
+            let regex = RegexBuilder::new(&format!("^(?:{body})$"))
+                .case_insensitive(true)
+                .build()
+                .with_context(|| format!("the regular expression {text:?} is not valid"))?;
+            return Ok(Pattern::Regex(regex));
+        }
+
         // The wildcard is checked before the host is normalized: normalizing drops a trailing dot,
         // and `*.` must not silently become `*` (every host).
-        let text = text.trim().to_ascii_lowercase();
+        let text = text.to_ascii_lowercase();
         if text == "*" {
             return Ok(Pattern::Any);
         }
@@ -50,6 +69,7 @@ impl Pattern {
             Pattern::Any => true,
             Pattern::Exact(name) => *name == normalize_host(host),
             Pattern::Subdomain(suffix) => normalize_host(host).ends_with(suffix.as_str()),
+            Pattern::Regex(regex) => regex.is_match(&normalize_host(host)),
         }
     }
 }
@@ -171,6 +191,58 @@ mod tests {
         assert!(Pattern::parse("a*b.com").is_err());
         assert!(Pattern::parse("*.").is_err());
         assert!(Pattern::parse("").is_err());
+    }
+
+    #[test]
+    fn regex_pattern_is_anchored_and_ignores_the_case() {
+        let pattern = Pattern::parse(r"/www\.[a-z]{4}\.example\.com/").unwrap();
+        assert!(pattern.matches("www.abcd.example.com"));
+        assert!(pattern.matches("WWW.ABCD.Example.com."));
+        // `{4}`: not 3, not 5.
+        assert!(!pattern.matches("www.abc.example.com"));
+        assert!(!pattern.matches("www.abcde.example.com"));
+        // A part of the host is not enough: the rule may carry credentials.
+        assert!(!pattern.matches("www.abcd.example.com.attacker.test"));
+        assert!(!pattern.matches("xwww.abcd.example.com"));
+        assert!(!pattern.matches("www.abcd.example.com.evil"));
+        // The dots were escaped.
+        assert!(!pattern.matches("www.abcd.exampleXcom"));
+    }
+
+    #[test]
+    fn regex_with_its_own_anchors_is_fine() {
+        let pattern = Pattern::parse(r"/^api-[a-z]{4}\.example\.org$/").unwrap();
+        assert!(pattern.matches("api-abcd.example.org"));
+        assert!(!pattern.matches("api-abc.example.org"));
+        assert!(!pattern.matches("api-abcd.example.org.attacker.test"));
+        assert!(!pattern.matches("www.api-abcd.example.org"));
+    }
+
+    #[test]
+    fn a_dot_in_brackets_is_a_literal_dot() {
+        let pattern = Pattern::parse("/www[.][a-z]{4}[.]example[.]com/").unwrap();
+        assert!(pattern.matches("www.abcd.example.com"));
+        // A bare `.` would have matched a host with other characters in place of the dots.
+        assert!(!pattern.matches("wwwxabcdxexamplexcom"));
+        assert!(!pattern.matches("www.abcd.example.com.attacker.test"));
+    }
+
+    #[test]
+    fn regex_alternation_stays_inside_the_anchors() {
+        let pattern = Pattern::parse("/a\\.test|b\\.test/").unwrap();
+        assert!(pattern.matches("a.test"));
+        assert!(pattern.matches("b.test"));
+        assert!(!pattern.matches("xa.test"));
+        assert!(!pattern.matches("b.testx"));
+    }
+
+    #[test]
+    fn invalid_regex_is_rejected_at_load() {
+        assert!(Pattern::parse("/(unclosed/").is_err());
+        // A lone slash or `//` is not a regex: it falls through to the host rules and is rejected there
+        // or kept as a literal host.
+        assert!(Pattern::parse("/").is_ok());
+        assert!(!Pattern::parse("/").unwrap().matches("example.com"));
     }
 
     #[test]

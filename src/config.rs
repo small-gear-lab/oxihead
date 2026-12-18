@@ -33,7 +33,8 @@ pub struct Config {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuleConfig {
-    /// `example.com` (exact), `*.example.com` (any subdomain) or `*` (everything).
+    /// `example.com` (exact), `*.example.com` (any subdomain), `*` (everything), or a regular
+    /// expression between slashes, which has to match the whole host.
     pub domain: String,
     /// Replace the header (or add it when it is absent).
     #[serde(default)]

@@ -20,7 +20,10 @@ strip_alt_svc = false
 bypass = ["*.example.org"]
 
 # Rules apply in file order. For each matching rule: remove, then set, then add.
-#   domain: "example.com" (exact), "*.example.com" (any subdomain) or "*" (every host)
+#   domain: "example.com" (exact), "*.example.com" (any subdomain), "*" (every host),
+#           or a regular expression between slashes: '/www\.[a-z]{4}\.example\.com/'.
+#           A regular expression always has to match the whole host (it is anchored on both ends, and
+#           the case is ignored). Escape the dots. Use single quotes in TOML, so that `\.` stays as it is.
 #   set:    replace the header, or add it when it is absent
 #   add:    append one more value, keeping the existing ones
 #   remove: drop the headers
@@ -33,3 +36,8 @@ remove = ["Cookie"]
 [[rule]]
 domain = "api.example.com"
 set = { "User-Agent" = "my-tool/1.0" }
+
+# Credentials in a rule: keep the real config out of any repository, with mode 0600.
+# [[rule]]
+# domain = '/www\.[a-z]{4}\.example\.com/'
+# set = { "Authorization" = "Basic <base64 of user:password>" }

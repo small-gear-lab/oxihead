@@ -91,9 +91,25 @@ impl Patterns {
     }
 }
 
+/// What a rule is matched against.
+#[derive(Debug)]
+enum Matcher {
+    Host(Pattern),
+    Url(Regex),
+}
+
+impl Matcher {
+    fn matches(&self, host: &str, url: &str) -> bool {
+        match self {
+            Matcher::Host(pattern) => pattern.matches(host),
+            Matcher::Url(regex) => regex.is_match(url),
+        }
+    }
+}
+
 #[derive(Debug)]
 struct Rule {
-    pattern: Pattern,
+    matcher: Matcher,
     set: Vec<(HeaderName, HeaderValue)>,
     add: Vec<(HeaderName, HeaderValue)>,
     remove: Vec<HeaderName>,
@@ -116,36 +132,53 @@ fn pairs<'a>(
         .collect()
 }
 
+fn compile_rule(rule: &RuleConfig) -> Result<Rule> {
+    let matcher = match (&rule.domain, &rule.url) {
+        (Some(domain), None) => Matcher::Host(
+            Pattern::parse(domain).with_context(|| format!("rule for domain {domain:?}"))?,
+        ),
+        (None, Some(url)) => {
+            // Anchored on both ends, like the host patterns: a rule may carry credentials, and a pattern
+            // that matches a part of the URL would also catch https://example.com.attacker.test/...
+            // The case counts: the path is case-sensitive. The scheme and the host are lowercased before.
+            let regex = Regex::new(&format!("^(?:{url})$"))
+                .with_context(|| format!("rule for url {url:?}: not a valid regular expression"))?;
+            Matcher::Url(regex)
+        }
+        _ => anyhow::bail!("a rule needs exactly one of `domain` and `url`: {rule:?}"),
+    };
+    let context = || format!("rule {matcher:?}");
+    Ok(Rule {
+        set: pairs(rule.set.iter()).with_context(context)?,
+        add: pairs(rule.add.iter()).with_context(context)?,
+        remove: rule
+            .remove
+            .iter()
+            .map(|name| {
+                HeaderName::from_bytes(name.as_bytes())
+                    .with_context(|| format!("{name:?} is not a header name"))
+            })
+            .collect::<Result<_>>()
+            .with_context(context)?,
+        matcher,
+    })
+}
+
 impl Rules {
     pub fn from_config(rules: &[RuleConfig]) -> Result<Self> {
-        let compiled = rules
+        rules
             .iter()
-            .map(|rule| {
-                let context = || format!("rule for {:?}", rule.domain);
-                Ok(Rule {
-                    pattern: Pattern::parse(&rule.domain).with_context(context)?,
-                    set: pairs(rule.set.iter()).with_context(context)?,
-                    add: pairs(rule.add.iter()).with_context(context)?,
-                    remove: rule
-                        .remove
-                        .iter()
-                        .map(|name| {
-                            HeaderName::from_bytes(name.as_bytes())
-                                .with_context(|| format!("{name:?} is not a header name"))
-                        })
-                        .collect::<Result<_>>()
-                        .with_context(context)?,
-                })
-            })
-            .collect::<Result<_>>()?;
-        Ok(Rules(compiled))
+            .map(compile_rule)
+            .collect::<Result<_>>()
+            .map(Rules)
     }
 
     /// Applies every matching rule in the file order: remove, then set, then add.
+    /// `url` is the normalized URL of the request, see `proxy::match_url`.
     /// Returns whether any rule matched.
-    pub fn apply(&self, host: &str, headers: &mut HeaderMap) -> bool {
+    pub fn apply(&self, host: &str, url: &str, headers: &mut HeaderMap) -> bool {
         let mut matched = false;
-        for rule in self.0.iter().filter(|rule| rule.pattern.matches(host)) {
+        for rule in self.0.iter().filter(|rule| rule.matcher.matches(host, url)) {
             matched = true;
             for name in &rule.remove {
                 headers.remove(name);
@@ -253,7 +286,8 @@ mod tests {
     #[test]
     fn applies_remove_set_add_in_order() {
         let rules = Rules::from_config(&[RuleConfig {
-            domain: "*.example.com".into(),
+            domain: Some("*.example.com".into()),
+            url: None,
             set: map(&[("x-debug", "1")]),
             add: map(&[("x-tag", "b")]),
             remove: vec!["cookie".into()],
@@ -265,7 +299,7 @@ mod tests {
         headers.insert("x-debug", HeaderValue::from_static("0"));
         headers.insert("x-tag", HeaderValue::from_static("a"));
 
-        assert!(rules.apply("www.example.com", &mut headers));
+        assert!(rules.apply("www.example.com", "https://www.example.com/", &mut headers));
         assert!(!headers.contains_key("cookie"));
         assert_eq!(headers["x-debug"], "1");
         let tags: Vec<_> = headers.get_all("x-tag").iter().collect();
@@ -273,18 +307,103 @@ mod tests {
 
         let mut other = HeaderMap::new();
         other.insert("cookie", HeaderValue::from_static("a=b"));
-        assert!(!rules.apply("example.org", &mut other));
+        assert!(!rules.apply("example.org", "https://example.org/", &mut other));
         assert!(other.contains_key("cookie"));
     }
 
     #[test]
     fn invalid_header_is_rejected_at_load() {
         let bad = Rules::from_config(&[RuleConfig {
-            domain: "example.com".into(),
+            domain: Some("example.com".into()),
+            url: None,
             set: map(&[("bad name", "1")]),
             add: BTreeMap::new(),
             remove: vec![],
         }]);
         assert!(bad.is_err());
+    }
+
+    fn url_rule(url: &str) -> Rules {
+        Rules::from_config(&[RuleConfig {
+            domain: None,
+            url: Some(url.into()),
+            set: map(&[("x-test", "1")]),
+            add: BTreeMap::new(),
+            remove: vec![],
+        }])
+        .unwrap()
+    }
+
+    fn fires(rules: &Rules, url: &str) -> bool {
+        let host = url.split('/').nth(2).unwrap();
+        rules.apply(host, url, &mut HeaderMap::new())
+    }
+
+    #[test]
+    fn url_rule_matches_the_whole_url() {
+        let rules =
+            url_rule("^https?://example[.]com/app/test_[a-z]{1,10}(?:[1-9][0-9]{0,2})?/.*$");
+        assert!(fires(&rules, "https://example.com/app/test_abc/"));
+        assert!(fires(&rules, "http://example.com/app/test_abc12/x/y?z=1"));
+        assert!(fires(&rules, "https://example.com/app/test_a999/index.php"));
+        // the name: 1 to 10 letters, then at most 3 digits that do not start with 0
+        assert!(!fires(&rules, "https://example.com/app/test_/"));
+        assert!(!fires(&rules, "https://example.com/app/test_abcdefghijk/"));
+        assert!(!fires(&rules, "https://example.com/app/test_abc0/"));
+        assert!(!fires(&rules, "https://example.com/app/test_abc1234/"));
+        // the case counts in the path
+        assert!(!fires(&rules, "https://example.com/app/test_ABC/"));
+        // another path, another host, another scheme
+        assert!(!fires(&rules, "https://example.com/xapp/test_abc/"));
+        assert!(!fires(&rules, "https://example.com/other/"));
+        assert!(!fires(&rules, "https://other.test/app/test_abc/"));
+        assert!(!fires(&rules, "ftp://example.com/app/test_abc/"));
+        // a part of the URL is not enough: the rule may carry credentials
+        assert!(!fires(
+            &rules,
+            "https://example.com.attacker.test/app/test_abc/"
+        ));
+        assert!(!fires(
+            &rules,
+            "https://attacker.test/?u=https://example.com/app/test_abc/"
+        ));
+    }
+
+    #[test]
+    fn url_rule_without_its_own_anchors_is_still_anchored() {
+        let rules = url_rule("https://example[.]com/app/");
+        assert!(fires(&rules, "https://example.com/app/"));
+        assert!(!fires(&rules, "https://example.com/app/more"));
+        assert!(!fires(&rules, "xhttps://example.com/app/"));
+    }
+
+    #[test]
+    fn a_rule_needs_exactly_one_of_domain_and_url() {
+        let both = RuleConfig {
+            domain: Some("example.com".into()),
+            url: Some("^https://example[.]com/$".into()),
+            set: BTreeMap::new(),
+            add: BTreeMap::new(),
+            remove: vec![],
+        };
+        let neither = RuleConfig {
+            domain: None,
+            url: None,
+            set: BTreeMap::new(),
+            add: BTreeMap::new(),
+            remove: vec![],
+        };
+        assert!(Rules::from_config(&[both]).is_err());
+        assert!(Rules::from_config(&[neither]).is_err());
+        assert!(
+            Rules::from_config(&[RuleConfig {
+                domain: None,
+                url: Some("(unclosed".into()),
+                set: BTreeMap::new(),
+                add: BTreeMap::new(),
+                remove: vec![],
+            }])
+            .is_err()
+        );
     }
 }

@@ -33,9 +33,15 @@ pub struct Config {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuleConfig {
-    /// `example.com` (exact), `*.example.com` (any subdomain), `*` (everything), or a regular
-    /// expression between slashes, which has to match the whole host.
-    pub domain: String,
+    /// Which hosts the rule is for: `example.com` (exact), `*.example.com` (any subdomain), `*`
+    /// (everything), or a regular expression between slashes, which has to match the whole host.
+    /// A rule has either `domain` or `url`.
+    pub domain: Option<String>,
+    /// Which URLs the rule is for: a regular expression that has to match the whole URL, such as
+    /// `^https?://example[.]com/app/.*$`. The scheme and the host are lowercased, a default port is dropped,
+    /// the path and the query are kept as they are (the case counts there). It sees the URL inside the
+    /// tunnel, so it cannot be used in `bypass`.
+    pub url: Option<String>,
     /// Replace the header (or add it when it is absent).
     #[serde(default)]
     pub set: BTreeMap<String, String>,

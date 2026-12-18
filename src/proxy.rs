@@ -91,7 +91,8 @@ impl State {
         }
 
         strip_hop_by_hop(request.headers_mut());
-        if self.rules.apply(&host, request.headers_mut()) {
+        let url = match_url(request.uri());
+        if self.rules.apply(&host, &url, request.headers_mut()) {
             debug!("rewrote the headers for {host}");
         }
         // Whatever the client spoke (h2, h3), the upstream connection decides its own version.
@@ -158,6 +159,21 @@ fn strip_hop_by_hop(headers: &mut HeaderMap) {
     }
 }
 
+/// The URL the `url` rules are matched against: the scheme and the host lowercased, the default port
+/// dropped, the path and the query as they are. (The fragment never reaches a server.)
+pub fn match_url(uri: &Uri) -> String {
+    let scheme = uri.scheme_str().unwrap_or("http").to_ascii_lowercase();
+    let host = uri.host().unwrap_or("").to_ascii_lowercase();
+    let default_port = if scheme == "https" { 443 } else { 80 };
+    let port = uri
+        .port_u16()
+        .filter(|port| *port != default_port)
+        .map(|port| format!(":{port}"))
+        .unwrap_or_default();
+    let path = uri.path_and_query().map_or("/", |path| path.as_str());
+    format!("{scheme}://{host}{port}{path}")
+}
+
 /// The absolute URI of a request that arrived inside a tunnel (or an HTTP/3 connection) to `host:port`.
 pub fn build_uri(host: &str, port: u16, original: &Uri) -> Result<Uri> {
     let path = original.path_and_query().map_or("/", |path| path.as_str());
@@ -198,6 +214,26 @@ mod tests {
         assert!(!headers.contains_key("x-private"));
         assert_eq!(headers["x-kept"], "2");
         assert_eq!(headers["te"], "trailers", "te: trailers is needed by gRPC");
+    }
+
+    #[test]
+    fn normalizes_the_url_the_rules_see() {
+        let url = |text: &str| match_url(&text.parse::<Uri>().unwrap());
+        assert_eq!(
+            url("https://example.com/a?b=1"),
+            "https://example.com/a?b=1"
+        );
+        assert_eq!(
+            url("HTTPS://Example.COM:443/A?B=1"),
+            "https://example.com/A?B=1"
+        );
+        assert_eq!(url("http://example.com:80/x"), "http://example.com/x");
+        assert_eq!(
+            url("http://example.com:8080/x"),
+            "http://example.com:8080/x"
+        );
+        assert_eq!(url("https://example.com"), "https://example.com/");
+        assert_eq!(url("https://[::1]:8443/x"), "https://[::1]:8443/x");
     }
 
     #[test]

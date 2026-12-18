@@ -20,6 +20,11 @@ strip_alt_svc = false
 bypass = ["*.example.org"]
 
 # Rules apply in file order. For each matching rule: remove, then set, then add.
+# A rule has either `domain` (which hosts) or `url` (which URLs).
+#   url:    a regular expression that has to match the whole URL (anchored on both ends), for when the path
+#           counts: '^https?://example[.]com/app/test_[a-z]{1,10}/.*$'. The scheme and the host are
+#           lowercased and a default port is dropped before the match; the path and the query are not
+#           touched, so the case counts there. It cannot be used in `bypass`.
 #   domain: "example.com" (exact), "*.example.com" (any subdomain), "*" (every host),
 #           or a regular expression between slashes: '/www\.[a-z]{4}\.example\.com/'.
 #           A regular expression always has to match the whole host (it is anchored on both ends, and
@@ -40,4 +45,8 @@ set = { "User-Agent" = "my-tool/1.0" }
 # Credentials in a rule: keep the real config out of any repository, with mode 0600.
 # [[rule]]
 # domain = '/www\.[a-z]{4}\.example\.com/'
+# set = { "Authorization" = "Basic <base64 of user:password>" }
+#
+# [[rule]]
+# url = '^https?://example[.]com/app/test_[a-z]{1,10}(?:[1-9][0-9]{0,2})?/.*$'
 # set = { "Authorization" = "Basic <base64 of user:password>" }

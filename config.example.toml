@@ -1,15 +1,22 @@
 # hdr-proxy example config. Copy it to ~/.config/hdr-proxy/config.toml.
 
 # Explicit proxy (HTTP proxy with CONNECT). Point HTTP_PROXY / HTTPS_PROXY at it.
-listen = "127.0.0.1:8080"
+listen = "127.0.0.1:29187"
 
 # Transparent listeners (optional): they take traffic redirected by the firewall, see the README.
 # The host comes from the SNI of the handshake.
-# listen_tls  = "127.0.0.1:8444"   # TCP 443 redirected here
-# listen_quic = "127.0.0.1:8443"   # UDP 443 redirected here (HTTP/3)
+# listen_tls  = "127.0.0.1:29188"   # TCP 443 redirected here
+# listen_quic = "127.0.0.1:29189"   # UDP 443 redirected here (HTTP/3)
 
 # Where the local CA is kept (default: ~/.local/share/hdr-proxy).
 # ca_dir = "~/.local/share/hdr-proxy"
+
+# The domains the CA may sign for ("example.com" stands for itself and its subdomains). They are written into
+# the certificate of the CA as name constraints: a verifier refuses anything else that its key signs, IP
+# addresses included, so a ca.key that leaks is worth much less. The hosts outside them are not decrypted:
+# the proxy tunnels them as they are. List the domains of your rules. Changing the list needs a new CA:
+# `hdr-proxy --new-ca`, then trust the new certificate again. Absent or empty: the CA may sign for any name.
+# ca_domains = ["example.com", "example.org"]
 
 # Remove Alt-Svc from responses, so that clients do not try to reach the origin over QUIC by themselves.
 strip_alt_svc = false
@@ -19,6 +26,10 @@ strip_alt_svc = false
 # Put here what pins its certificates, and what speaks WebSocket (Upgrade is not supported when intercepting).
 bypass = ["*.example.org"]
 
+# Browsers: the proxy serves a PAC file at http://127.0.0.1:29187/proxy.pac (the address of `listen`), made from
+# the rules below: the hosts that have a rule go through the proxy, the others go direct. A `url` rule has to
+# start with a literal host for that (^https?://example[.]com/...). See the README.
+#
 # Rules apply in file order. For each matching rule: remove, then set, then add.
 # A rule has either `domain` (which hosts) or `url` (which URLs).
 #   url:    a regular expression that has to match the whole URL (anchored on both ends), for when the path

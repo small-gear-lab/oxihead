@@ -20,6 +20,12 @@ pub struct Config {
     pub listen_quic: Option<SocketAddr>,
     /// Where the local CA is kept. Default: `$XDG_DATA_HOME/hdr-proxy` or `~/.local/share/hdr-proxy`.
     pub ca_dir: Option<PathBuf>,
+    /// The domains the CA may sign for (`example.com` stands for itself and its subdomains). They go into the
+    /// certificate of the CA as name constraints: its key cannot sign for anything else that a verifier
+    /// accepts. Hosts outside them are not decrypted, the proxy tunnels them as they are. Empty: no limit.
+    /// Changing it needs a new CA: `hdr-proxy --new-ca`.
+    #[serde(default)]
+    pub ca_domains: Vec<String>,
     /// Remove `Alt-Svc` from responses, so that clients do not try to reach the origin over QUIC by themselves.
     #[serde(default)]
     pub strip_alt_svc: bool,
@@ -54,7 +60,8 @@ pub struct RuleConfig {
 }
 
 fn default_listen() -> SocketAddr {
-    SocketAddr::from(([127, 0, 0, 1], 8080))
+    // Not 8080 and the like: other tools use them. This one is outside the ephemeral range of Linux too.
+    SocketAddr::from(([127, 0, 0, 1], 29187))
 }
 
 impl Config {

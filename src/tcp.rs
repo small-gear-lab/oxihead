@@ -2,8 +2,12 @@ use std::{convert::Infallible, net::SocketAddr, sync::Arc, time::Duration};
 
 use anyhow::{Result, anyhow, bail};
 use hyper::{
-    Method, Request, Response, StatusCode, body::Incoming, server::conn::http1,
-    service::service_fn, upgrade::Upgraded,
+    Method, Request, Response, StatusCode,
+    body::Incoming,
+    header::{CACHE_CONTROL, CONTENT_TYPE, HeaderValue},
+    server::conn::http1,
+    service::service_fn,
+    upgrade::Upgraded,
 };
 use hyper_util::{
     rt::{TokioExecutor, TokioIo},
@@ -17,7 +21,7 @@ use tokio::{
 use tokio_rustls::{LazyConfigAcceptor, TlsAcceptor};
 use tracing::{debug, info, warn};
 
-use crate::proxy::{Body, State, build_uri, empty, error_response, from_incoming};
+use crate::proxy::{Body, State, build_uri, empty, error_response, from_incoming, full};
 
 const ALPN: &[&[u8]] = &[b"h2", b"http/1.1"];
 
@@ -83,9 +87,13 @@ async fn handle_explicit(
     }
 
     if request.uri().scheme().is_none() {
+        // Not a proxy request: a browser asking for the PAC file, which lists the hosts to send here.
+        if request.method() == Method::GET && request.uri().path() == "/proxy.pac" {
+            return Ok(pac_response(&state));
+        }
         return Ok(error_response(
             StatusCode::BAD_REQUEST,
-            "this is a proxy: send an absolute URI, or CONNECT\n",
+            "this is a proxy: send an absolute URI, or CONNECT (the PAC file is at /proxy.pac)\n",
         ));
     }
     let (parts, body) = request.into_parts();
@@ -94,13 +102,35 @@ async fn handle_explicit(
         .await)
 }
 
+fn pac_response(state: &State) -> Response<Body> {
+    match state.pac() {
+        Ok(pac) => {
+            let mut response = Response::new(full(pac.clone()));
+            response.headers_mut().insert(
+                CONTENT_TYPE,
+                HeaderValue::from_static("application/x-ns-proxy-autoconfig"),
+            );
+            // The rules change with the config: a browser must not keep an old list.
+            response
+                .headers_mut()
+                .insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+            response
+        }
+        Err(reason) => error_response(
+            StatusCode::NOT_FOUND,
+            format!("there is no PAC file: {reason}\n"),
+        ),
+    }
+}
+
 async fn tunnel(
     state: Arc<State>,
     mut client: TokioIo<Upgraded>,
     host: String,
     port: u16,
 ) -> Result<()> {
-    if state.bypass.matches(&host) {
+    // What the CA may not sign for cannot be decrypted: it is tunnelled, as the bypassed hosts are.
+    if state.bypass.matches(&host) || !state.ca.permits(&host) {
         let mut upstream = TcpStream::connect((host.as_str(), port)).await?;
         copy_bidirectional(&mut client, &mut upstream).await?;
         return Ok(());

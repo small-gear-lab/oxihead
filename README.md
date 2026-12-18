@@ -4,8 +4,9 @@ A local proxy that rewrites HTTP request headers per domain. It speaks HTTP/1.1 
 HTTP/3 over QUIC, with [rustls](https://github.com/rustls/rustls) and [quinn](https://github.com/quinn-rs/quinn).
 
 HTTPS has to be decrypted to change its headers, so hdr-proxy is a man-in-the-middle proxy with a CA of its own,
-created on the first run. **Trust that CA only on machines you own, and keep `ca.key` private**: it can sign a
-certificate for any site. The key is created with mode 0600.
+created on the first run. **Trust that CA only on machines you own, and keep `ca.key` private**: unless you limit
+it with `ca_domains` (see [The CA](#the-ca)), it can sign a certificate for any site. The key is created with
+mode 0600.
 
 ```
 client ──TLS/QUIC──▶ hdr-proxy ──HTTP/1.1 or HTTP/2 over TLS──▶ origin
@@ -20,6 +21,7 @@ cargo build --release
 cp config.example.toml ~/.config/hdr-proxy/config.toml   # then edit it
 hdr-proxy --check            # validate the config
 hdr-proxy --print-ca         # create the CA if needed, print the path of ca.pem
+hdr-proxy --new-ca           # replace the CA (needed when `ca_domains` changes)
 hdr-proxy                    # run (RUST_LOG=debug for more)
 ```
 
@@ -29,11 +31,11 @@ Firefox and some runtimes keep their own store.
 
 ```sh
 # explicit proxy
-curl -x http://127.0.0.1:8080 --cacert ca.pem https://example.com/
+curl -x http://127.0.0.1:29187 --cacert ca.pem https://example.com/
 
 # the other listeners, without any firewall rule, by pointing curl at them
-curl --connect-to example.com:443:127.0.0.1:8444 --cacert ca.pem https://example.com/
-curl --http3-only --connect-to example.com:443:127.0.0.1:8443 --cacert ca.pem https://example.com/
+curl --connect-to example.com:443:127.0.0.1:29188 --cacert ca.pem https://example.com/
+curl --http3-only --connect-to example.com:443:127.0.0.1:29189 --cacert ca.pem https://example.com/
 ```
 
 ## Listeners
@@ -53,6 +55,68 @@ Redirecting TCP 443 to `listen_tls` does loop on the proxy's own upstream connec
 its own and exclude that user in the rule (`meta skuid != <proxy user>` with nftables).
 
 > The redirect rules were not tried by the author: the listeners were tested with `curl --connect-to` only.
+
+## The CA
+
+A CA that can sign for any site is a heavy thing to trust: whoever gets `ca.key` can impersonate every site to the
+machines that trust it. `ca_domains` takes most of that away:
+
+```toml
+ca_domains = ["example.com", "example.org"]   # "example.com" stands for itself and its subdomains
+```
+
+The domains go into the certificate of the CA as [name constraints](https://www.rfc-editor.org/rfc/rfc5280#section-4.2.1.10),
+IP addresses are excluded, and a verifier refuses any other certificate that the key signs. This is tested against
+rustls-webpki: a certificate for `www.example.org` from a CA limited to `example.com` is not accepted, the same
+certificate from a CA without limits is. Hosts outside the list are not decrypted at all: CONNECT is tunnelled as it
+is, and QUIC handshakes are refused so that the client falls back to TCP.
+
+The list is part of the CA certificate, so changing it needs a new CA. The proxy refuses to start with a CA that does
+not match the config, rather than failing later in the browser:
+
+```sh
+hdr-proxy --new-ca      # removes the old CA, makes a new one, prints how to trust it
+```
+
+then trust the new certificate again and forget the old one, in every place that trusts it.
+
+Name constraints are honoured by browsers and by rustls-webpki; a client that ignores them gains nothing from them.
+
+## Browsers
+
+Sending the whole browser through the proxy would decrypt every site it visits, break WebSocket, and stop
+every page the day the proxy is down. So the proxy serves a PAC file, made from the rules of the config:
+the hosts that have a rule go through the proxy, the others go direct.
+
+```
+http://127.0.0.1:29187/proxy.pac     # the address of `listen`
+```
+
+- A `domain` rule gives its pattern to the PAC as it is. A `url` rule gives the host that its expression spells
+  out (`^https?://example[.]com/...` gives `example.com`). If the host of a `url` rule is a pattern, there is no
+  PAC file and the reason is in the log and at `/proxy.pac`: write the rule so that its host is literal.
+- The PAC answers `PROXY 127.0.0.1:29187; DIRECT`: with the proxy down, the browser connects direct.
+- The PAC is made at the start, like the rules: restart the proxy after editing the config.
+
+**Chrome and Edge** read the CAs they trust from the NSS database of the user, not from the system store:
+
+```sh
+certutil -d sql:$HOME/.pki/nssdb -A -t "C,," -n "hdr-proxy local CA" -i ~/.local/share/hdr-proxy/ca.pem
+```
+
+and take the PAC from a policy (for Chrome; Edge reads `/etc/opt/edge/policies/managed`):
+
+```json
+{ "ProxySettings": { "ProxyMode": "pac_script", "ProxyPacUrl": "http://127.0.0.1:29187/proxy.pac" } }
+```
+
+in `/etc/opt/chrome/policies/managed/hdr-proxy.json`. A policy applies to every Chrome of the machine, the ones
+started by automation tools too. Without root, start Chrome with `--proxy-pac-url=http://127.0.0.1:29187/proxy.pac`.
+
+**Firefox** keeps its own store and its own settings: import `ca.pem` in the certificates of the preferences, and
+set the automatic proxy configuration to the PAC address.
+
+> Chrome was tried. Edge and Firefox follow the documentation of the browsers and were not tried by the author.
 
 ## Limits
 

@@ -1,4 +1,8 @@
-use std::{convert::Infallible, sync::Arc};
+use std::{
+    convert::Infallible,
+    net::{IpAddr, SocketAddr},
+    sync::Arc,
+};
 
 use anyhow::Result;
 use bytes::Bytes;
@@ -53,6 +57,8 @@ pub struct State {
     pub ca: Arc<Ca>,
     pub bypass: Arc<Patterns>,
     rules: Rules,
+    /// The PAC file for browsers, or why there is none.
+    pac: Result<String, String>,
     strip_alt_svc: bool,
     client: Client<HttpsConnector<HttpConnector>, Body>,
 }
@@ -69,13 +75,27 @@ impl State {
             .enable_http1()
             .enable_http2()
             .build();
+        let rules = Rules::from_config(&config.rules)?;
+        // Not being able to make the PAC file is not fatal: the proxy works without it.
+        let pac = rules
+            .pac(&proxy_address(config.listen))
+            .map_err(|error| format!("{error:#}"));
+        if let Err(reason) = &pac {
+            warn!("no PAC file will be served: {reason}");
+        }
         Ok(State {
             ca,
             bypass: Arc::new(Patterns::parse(&config.bypass)?),
-            rules: Rules::from_config(&config.rules)?,
+            rules,
+            pac,
             strip_alt_svc: config.strip_alt_svc,
             client: Client::builder(TokioExecutor::new()).build(connector),
         })
+    }
+
+    /// The PAC file served at `/proxy.pac`, or the reason there is none.
+    pub fn pac(&self) -> &Result<String, String> {
+        &self.pac
     }
 
     /// Sends the request upstream (its URI must be absolute) after applying the header rules.
@@ -117,6 +137,15 @@ impl State {
                 )
             }
         }
+    }
+}
+
+/// Where a browser reaches the proxy: a wildcard address is not one, so it becomes the loopback.
+fn proxy_address(listen: SocketAddr) -> String {
+    match listen.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => format!("127.0.0.1:{}", listen.port()),
+        IpAddr::V6(ip) if ip.is_unspecified() => format!("[::1]:{}", listen.port()),
+        _ => listen.to_string(),
     }
 }
 
@@ -214,6 +243,16 @@ mod tests {
         assert!(!headers.contains_key("x-private"));
         assert_eq!(headers["x-kept"], "2");
         assert_eq!(headers["te"], "trailers", "te: trailers is needed by gRPC");
+    }
+
+    #[test]
+    fn the_pac_names_an_address_a_browser_can_reach() {
+        let address = |text: &str| proxy_address(text.parse().unwrap());
+        assert_eq!(address("127.0.0.1:8080"), "127.0.0.1:8080");
+        assert_eq!(address("0.0.0.0:8080"), "127.0.0.1:8080");
+        assert_eq!(address("[::]:8080"), "[::1]:8080");
+        assert_eq!(address("[::1]:8080"), "[::1]:8080");
+        assert_eq!(address("192.168.0.2:3128"), "192.168.0.2:3128");
     }
 
     #[test]

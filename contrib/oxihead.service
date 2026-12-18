@@ -1,0 +1,20 @@
+[Unit]
+Description=oxihead: a local proxy that rewrites HTTP request headers per domain
+After=network.target
+
+[Service]
+Type=simple
+# The config is ~/.config/oxihead/config.toml. It is read at the start: restart the service after editing it.
+ExecStart=/usr/bin/oxihead
+Environment=RUST_LOG=info
+Restart=on-failure
+RestartSec=5
+
+# It listens on loopback and talks to the origins: nothing else is needed.
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=default.target

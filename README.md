@@ -118,6 +118,19 @@ set the automatic proxy configuration to the PAC address.
 
 > Chrome was tried. Edge and Firefox follow the documentation of the browsers and were not tried by the author.
 
+## As a service
+
+`contrib/oxihead.service` is a systemd **user** unit. Put it in `~/.config/systemd/user/` (or in
+`/usr/lib/systemd/user/`), point `ExecStart` at the binary (`~/.cargo/bin/oxihead` if you used `cargo install`), then:
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now oxihead
+journalctl --user -u oxihead -f
+```
+
+The config is read at the start: `systemctl --user restart oxihead` after editing it.
+
 ## Limits
 
 - Request headers only. The response headers are changed in one case: hop-by-hop headers are dropped, and

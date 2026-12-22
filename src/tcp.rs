@@ -152,16 +152,21 @@ pub async fn run_transparent_tls(addr: SocketAddr, state: Arc<State>) -> Result<
     loop {
         let (stream, peer) = accept_loop(&listener).await;
         let state = state.clone();
+        let original = original_destination(&stream);
         tokio::spawn(async move {
-            if let Err(error) = transparent_connection(stream, state).await {
+            if let Err(error) = transparent_connection(stream, state, original).await {
                 debug!("{peer}: {error:#}");
             }
         });
     }
 }
 
-async fn transparent_connection(mut stream: TcpStream, state: Arc<State>) -> Result<()> {
-    let original = original_destination(&stream);
+/// `original` is where the connection was going before the redirect.
+async fn transparent_connection(
+    mut stream: TcpStream,
+    state: Arc<State>,
+    original: Option<SocketAddr>,
+) -> Result<()> {
     let (hello, host) = read_client_hello(&mut stream).await?;
 
     // What is not to be decrypted goes on to where the client was connecting, byte for byte.
@@ -270,4 +275,68 @@ async fn handle_intercepted(
     state
         .forward(Request::from_parts(parts, from_incoming(body)))
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use rustls::{ClientConfig, ClientConnection, RootCertStore, pki_types::ServerName};
+
+    use super::*;
+    use crate::{ca::Ca, ca::provider, config::Config};
+
+    /// Sends `sent` to the transparent listener, as redirected from a server of our own, and checks that the
+    /// server gets exactly those bytes and that its answer comes back.
+    async fn assert_passed_through(name: &str, sent: &[u8]) {
+        let dir = std::env::temp_dir().join(format!("oxihead-test-{name}-{}", std::process::id()));
+        let config: Config = toml::from_str(r#"ca_domains = ["example.com"]"#).unwrap();
+        let ca = Ca::load_or_create(&dir, &config.ca_domains).unwrap();
+        let state = Arc::new(State::new(&config, ca).unwrap());
+
+        let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let original = origin.local_addr().unwrap();
+        let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut client = TcpStream::connect(proxy.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (accepted, _) = proxy.accept().await.unwrap();
+        let served = tokio::spawn(transparent_connection(accepted, state, Some(original)));
+
+        client.write_all(sent).await.unwrap();
+        let (mut upstream, _) = origin.accept().await.unwrap();
+        let mut received = vec![0; sent.len()];
+        upstream.read_exact(&mut received).await.unwrap();
+        assert_eq!(received, sent);
+
+        upstream.write_all(b"answer").await.unwrap();
+        let mut answer = [0; 6];
+        client.read_exact(&mut answer).await.unwrap();
+        assert_eq!(&answer, b"answer");
+
+        drop((client, upstream));
+        served.await.unwrap().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn client_hello(host: &'static str) -> Vec<u8> {
+        let config = ClientConfig::builder_with_provider(provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(RootCertStore::empty())
+            .with_no_client_auth();
+        let name = ServerName::try_from(host).unwrap();
+        let mut connection = ClientConnection::new(Arc::new(config), name).unwrap();
+        let mut hello = Vec::new();
+        connection.write_tls(&mut hello).unwrap();
+        hello
+    }
+
+    #[tokio::test]
+    async fn a_host_outside_ca_domains_is_passed_through() {
+        assert_passed_through("outside", &client_hello("www.example.org")).await;
+    }
+
+    #[tokio::test]
+    async fn what_is_not_tls_is_passed_through() {
+        assert_passed_through("plain", b"SSH-2.0-test\r\n").await;
+    }
 }

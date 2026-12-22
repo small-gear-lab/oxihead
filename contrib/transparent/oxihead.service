@@ -1,0 +1,30 @@
+[Unit]
+Description=oxihead: transparent proxy that rewrites HTTP request headers per domain
+After=network.target nftables.service
+
+[Service]
+Type=simple
+# A user of its own: the redirect leaves its connections alone, or they would come back to the proxy.
+User=oxihead
+Group=oxihead
+StateDirectory=oxihead
+StateDirectoryMode=0700
+ExecStart=/usr/local/bin/oxihead --config /etc/oxihead/config.toml
+# The redirect lives only as long as the proxy: it is removed when the proxy stops or dies.
+ExecStartPost=+/usr/sbin/nft -f /etc/oxihead/redirect.nft
+ExecStopPost=+-/usr/sbin/nft delete table inet oxihead
+Environment=RUST_LOG=info
+Restart=on-failure
+RestartSec=5
+LimitNOFILE=65536
+
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

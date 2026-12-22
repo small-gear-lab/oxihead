@@ -52,9 +52,10 @@ itself reaches the origins over TCP, so a UDP redirect cannot loop. Clients that
 fall back to TCP, as they do when UDP is blocked.
 
 Redirecting TCP 443 to `listen_tls` does loop on the proxy's own upstream connections: run the proxy as a user of
-its own and exclude that user in the rule (`meta skuid != <proxy user>` with nftables).
+its own and exclude that user in the rule (see [As a transparent proxy](#as-a-transparent-proxy)).
 
-> The redirect rules were not tried by the author: the listeners were tested with `curl --connect-to` only.
+`listen_tls` takes one address or a list. A connection that is not to be decrypted (a host in `bypass` or outside
+`ca_domains`, no SNI, not TLS) is passed on to the address it was going to.
 
 ## The CA
 
@@ -131,13 +132,37 @@ journalctl --user -u oxihead -f
 
 The config is read at the start: `systemctl --user restart oxihead` after editing it.
 
+## As a transparent proxy
+
+`contrib/transparent/` runs oxihead as a system service that takes the TCP 443 connections of the machine, so that
+clients need no proxy setting. They do have to trust the CA.
+
+```sh
+sudo install -m755 target/release/oxihead /usr/local/bin/oxihead
+sudo install -m644 contrib/transparent/oxihead.sysusers /etc/sysusers.d/oxihead.conf
+sudo systemd-sysusers
+sudo install -d -m750 -g oxihead /etc/oxihead
+sudo install -m640 -g oxihead config.toml /etc/oxihead/config.toml
+sudo install -m644 contrib/transparent/redirect.nft /etc/oxihead/redirect.nft
+sudo install -m644 contrib/transparent/oxihead.service /etc/systemd/system/oxihead.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now oxihead
+sudo install -m644 /var/lib/oxihead/ca.pem /usr/local/share/ca-certificates/oxihead.crt   # as root
+sudo update-ca-certificates
+```
+
+The config needs `ca_dir = "/var/lib/oxihead"` and `listen_tls = ["127.0.0.1:29188", "[::1]:29188"]`, and should
+have `ca_domains`: without it every HTTPS connection of the machine is decrypted. Disable the user service first.
+The redirect is removed when the service stops. It leaves alone the connections of root and of other network
+namespaces (containers), plain HTTP, and HTTP/3 (UDP 443).
+
 ## Limits
 
 - Request headers only. The response headers are changed in one case: hop-by-hop headers are dropped, and
   `Alt-Svc` with `strip_alt_svc`.
 - WebSocket and other `Upgrade` requests are answered with 501 when intercepted: put the host in `bypass`.
 - Clients that pin certificates fail when intercepted: put them in `bypass`. For the transparent TLS listener
-  `bypass` cannot tunnel (the handshake is already read), so exclude those destinations in the firewall.
+  a connection without SNI is passed on only when it was redirected (its destination is known).
 - The upstream side is HTTP/1.1 or HTTP/2: an HTTP/3 request from the client is not sent to the origin as HTTP/3.
 - Leaf certificates do not expire in a way that matters (rcgen's default validity). macOS and iOS reject that.
 - TLS uses ring, which rustls has deprecated for lack of post-quantum key exchange.

@@ -1,4 +1,4 @@
-use std::{convert::Infallible, net::SocketAddr, sync::Arc, time::Duration};
+use std::{convert::Infallible, io::Cursor, net::SocketAddr, sync::Arc, time::Duration};
 
 use anyhow::{Result, anyhow, bail};
 use hyper::{
@@ -14,16 +14,21 @@ use hyper_util::{
     server::conn::auto,
 };
 use rustls::server::Acceptor;
+use socket2::SockRef;
 use tokio::{
-    io::{AsyncRead, AsyncWrite, copy_bidirectional},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, copy_bidirectional},
     net::{TcpListener, TcpStream},
+    time::{Instant, timeout_at},
 };
-use tokio_rustls::{LazyConfigAcceptor, TlsAcceptor};
+use tokio_rustls::TlsAcceptor;
 use tracing::{debug, info, warn};
 
 use crate::proxy::{Body, State, build_uri, empty, error_response, from_incoming, full};
 
 const ALPN: &[&[u8]] = &[b"h2", b"http/1.1"];
+
+/// How long a redirected connection may take to say which host it is for.
+const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 
 async fn accept_loop(listener: &TcpListener) -> (TcpStream, SocketAddr) {
     loop {
@@ -155,14 +160,78 @@ pub async fn run_transparent_tls(addr: SocketAddr, state: Arc<State>) -> Result<
     }
 }
 
-async fn transparent_connection(stream: TcpStream, state: Arc<State>) -> Result<()> {
-    let start = LazyConfigAcceptor::new(Acceptor::default(), stream).await?;
-    let Some(host) = start.client_hello().server_name().map(str::to_owned) else {
-        bail!("the client sent no SNI");
+async fn transparent_connection(mut stream: TcpStream, state: Arc<State>) -> Result<()> {
+    let original = original_destination(&stream);
+    let (hello, host) = read_client_hello(&mut stream).await?;
+
+    // What is not to be decrypted goes on to where the client was connecting, byte for byte.
+    let intercepted = host
+        .clone()
+        .filter(|host| !state.bypass.matches(host) && state.ca.permits(host));
+    let Some(intercepted) = intercepted else {
+        let mut upstream = match (original, host) {
+            (Some(addr), _) => TcpStream::connect(addr).await?,
+            (None, Some(host)) => TcpStream::connect((host.as_str(), 443)).await?,
+            (None, None) => bail!("no SNI, and the connection was not redirected"),
+        };
+        upstream.write_all(&hello).await?;
+        copy_bidirectional(&mut stream, &mut upstream).await?;
+        return Ok(());
     };
-    let config = state.ca.server_config(ALPN, Some(host.clone()), None);
-    let tls = start.into_stream(config).await?;
-    serve_intercepted(tls, state, host, 443).await
+
+    let (read, write) = stream.into_split();
+    let replayed = tokio::io::join(Cursor::new(hello).chain(read), write);
+    let config = state
+        .ca
+        .server_config(ALPN, Some(intercepted.clone()), None);
+    let tls = TlsAcceptor::from(config).accept(replayed).await?;
+    serve_intercepted(tls, state, intercepted, 443).await
+}
+
+/// Where a redirected connection was going. None when it came to the listener by itself.
+fn original_destination(stream: &TcpStream) -> Option<SocketAddr> {
+    let local = stream.local_addr().ok()?;
+    let socket = SockRef::from(stream);
+    let original = if local.is_ipv4() {
+        socket.original_dst_v4()
+    } else {
+        socket.original_dst_v6()
+    };
+    // Connecting to our own address would loop.
+    original.ok()?.as_socket().filter(|addr| *addr != local)
+}
+
+/// Reads until the ClientHello is complete, and returns what was read and the SNI. What is not TLS, or is
+/// silent (the server speaks first), has no SNI.
+async fn read_client_hello(stream: &mut TcpStream) -> Result<(Vec<u8>, Option<String>)> {
+    let mut read = Vec::new();
+    let mut acceptor = Acceptor::default();
+    let deadline = Instant::now() + HELLO_TIMEOUT;
+    loop {
+        let mut chunk = [0; 4096];
+        let Ok(length) = timeout_at(deadline, stream.read(&mut chunk)).await else {
+            return Ok((read, None));
+        };
+        let length = length?;
+        if length == 0 {
+            return Ok((read, None));
+        }
+        read.extend_from_slice(&chunk[..length]);
+        let mut unread = &chunk[..length];
+        while !unread.is_empty() {
+            if !matches!(acceptor.read_tls(&mut unread), Ok(n) if n > 0) {
+                return Ok((read, None));
+            }
+            match acceptor.accept() {
+                Ok(Some(accepted)) => {
+                    let host = accepted.client_hello().server_name().map(str::to_owned);
+                    return Ok((read, host));
+                }
+                Ok(None) => {}
+                Err(_) => return Ok((read, None)),
+            }
+        }
+    }
 }
 
 /// Serves HTTP/1.1 or HTTP/2 on an already decrypted connection, forwarding to `host:port`.

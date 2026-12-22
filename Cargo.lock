@@ -752,6 +752,7 @@ dependencies = [
  "rustls",
  "rustls-native-certs",
  "serde",
+ "socket2",
  "tokio",
  "tokio-rustls",
  "toml",

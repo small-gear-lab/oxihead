@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -14,8 +14,10 @@ pub struct Config {
     /// Explicit proxy (HTTP proxy with CONNECT) listen address.
     #[serde(default = "default_listen")]
     pub listen: SocketAddr,
-    /// Transparent TLS listener: accepts redirected TCP 443 and reads the host from the SNI.
-    pub listen_tls: Option<SocketAddr>,
+    /// Transparent TLS listeners: accept redirected TCP 443 and read the host from the SNI. One address or a
+    /// list of them (a redirect of IPv4 goes to 127.0.0.1, one of IPv6 to ::1).
+    #[serde(default, deserialize_with = "one_or_many")]
+    pub listen_tls: Vec<SocketAddr>,
     /// Transparent QUIC (HTTP/3) listener: accepts redirected UDP 443.
     pub listen_quic: Option<SocketAddr>,
     /// Where the local CA is kept. Default: `$XDG_DATA_HOME/oxihead` or `~/.local/share/oxihead`.
@@ -57,6 +59,19 @@ pub struct RuleConfig {
     /// Remove the headers.
     #[serde(default)]
     pub remove: Vec<String>,
+}
+
+fn one_or_many<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<SocketAddr>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(SocketAddr),
+        Many(Vec<SocketAddr>),
+    }
+    Ok(match OneOrMany::deserialize(deserializer)? {
+        OneOrMany::One(addr) => vec![addr],
+        OneOrMany::Many(addrs) => addrs,
+    })
 }
 
 fn default_listen() -> SocketAddr {
@@ -126,9 +141,17 @@ mod tests {
         "#;
         let config: Config = toml::from_str(text).unwrap();
         assert_eq!(config.listen.port(), 9000);
-        assert_eq!(config.listen_tls, None);
+        assert!(config.listen_tls.is_empty());
         assert_eq!(config.rules.len(), 1);
         assert_eq!(config.rules[0].set["X-Debug"], "1");
+    }
+
+    #[test]
+    fn listen_tls_takes_one_address_or_a_list() {
+        let one: Config = toml::from_str(r#"listen_tls = "127.0.0.1:1""#).unwrap();
+        assert_eq!(one.listen_tls.len(), 1);
+        let two: Config = toml::from_str(r#"listen_tls = ["127.0.0.1:1", "[::1]:1"]"#).unwrap();
+        assert_eq!(two.listen_tls.len(), 2);
     }
 
     #[test]

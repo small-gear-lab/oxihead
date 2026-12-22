@@ -103,7 +103,7 @@ async fn main() -> Result<()> {
 
     let mut tasks = JoinSet::new();
     tasks.spawn(tcp::run_explicit(config.listen, state.clone()));
-    if let Some(addr) = config.listen_tls {
+    for &addr in &config.listen_tls {
         tasks.spawn(tcp::run_transparent_tls(addr, state.clone()));
     }
     if let Some(addr) = config.listen_quic {

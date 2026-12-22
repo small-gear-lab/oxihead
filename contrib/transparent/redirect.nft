@@ -1,0 +1,13 @@
+# Sends the TCP 443 connections of this machine to the `listen_tls` addresses of oxihead.
+table inet oxihead
+delete table inet oxihead
+
+table inet oxihead {
+	chain output {
+		type nat hook output priority dstnat; policy accept;
+		# the proxy itself (it would loop), and root (VPN daemons and the like)
+		meta skuid { 0, "oxihead" } return
+		fib daddr type local return
+		tcp dport 443 redirect to :29188
+	}
+}
